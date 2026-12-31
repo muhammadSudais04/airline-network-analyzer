@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SkyRoute</title>
+<meta name="claude:search" content="SkyRoute is a mobile-style flight route finder with a night-sky scene and glass cards. Pick two airports to compare shortest, fewest-stop and explorer routes, step through BFS, DFS and Dijkstra, and edit the network data.">
+<style>
+:root{color-scheme:dark;--ink:#fff;--mute:#aab4d0;--gold:#ffb45c;--glass:#ffffff17;--edge:#ffffff30;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:#070b1c;color:var(--ink);font:16px/24px system-ui,sans-serif}
+main{max-width:440px;margin:auto;padding-bottom:88px;position:relative}
+.top{position:absolute;inset:16px 16px auto;display:flex;justify-content:space-between;align-items:center;z-index:2}
+.head{position:absolute;top:80px;left:24px;z-index:2;color:var(--mute)}
+.head b{display:block;color:var(--ink);font-size:56px;line-height:64px}
+canvas{display:block;width:100%;height:480px}
+.glass{background:var(--glass);border:1px solid var(--edge);border-radius:24px;padding:16px;margin:0 16px 16px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 16px 32px #0006,inset 0 1px 0 #fff3}
+#card{margin-top:-96px;position:relative}
+button,select,textarea{font:inherit;color:var(--ink);background:var(--glass);border:1px solid var(--edge);border-radius:24px;min-height:48px;padding:0 16px}
+option{color:#000}select{width:100%}label{min-width:0}button{cursor:pointer}button:disabled{opacity:.4}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1}
+.codes{display:flex;justify-content:space-between;font-size:32px;line-height:40px;font-weight:700}
+.bar{height:4px;background:var(--edge);margin:16px 0;border-radius:8px;position:relative}
+.bar i{position:absolute;inset:0 32% 0 0;background:var(--gold);border-radius:8px}
+.bar i::after{content:"✈";position:absolute;right:-16px;top:-12px;color:var(--gold);font-style:normal;font-size:24px}
+small{display:block;color:var(--mute);font-size:12px;line-height:16px}
+[aria-pressed=true],nav [aria-current]{background:var(--gold);color:#201000;font-weight:700}
+nav{position:fixed;z-index:5;bottom:env(safe-area-inset-bottom,0px);left:0;right:0;max-width:440px;margin:auto;display:flex;gap:8px;padding:8px 16px;background:#0b1128ee}
+nav button{flex:1}
+h2{font-size:24px;line-height:32px;margin:16px 24px}
+#map{width:720px;display:block}line{stroke:#ffffff26}line.tree{stroke:#4fd1b0;stroke-width:3}line.path{stroke:var(--gold);stroke-width:5}
+circle{fill:#0b1128;stroke:#fff;stroke-width:2}circle.seen{fill:#4fd1b0}circle.cur{fill:#ff68b4}circle.path{fill:var(--gold)}text{fill:#fff;font:700 13px system-ui}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--edge)}
+textarea{width:100%;border-radius:16px;font:14px/16px monospace;padding:16px}
+</style></head><body>
+<main>
+<section id="flight">
+<div class="top"><button onclick="$('search').scrollIntoView({behavior:'smooth'})" aria-label="Change route">‹</button><button id="pill" tabindex="-1"></button><button onclick="swap()" aria-label="Swap airports">⇄</button></div>
+<div class="head"><span id="dest"></span><b id="time"></b><small>estimated, not live</small></div>
+<canvas id="sky" role="img" aria-label="Plane flying towards the destination at night"></canvas>
+<div class="glass" id="card"></div>
+<div class="glass"><div class="row" id="modes"></div></div>
+<div class="glass" id="search"><div class="row"><label>From<br><select id="from" onchange="find()"></select></label><label>To<br><select id="to" onchange="find()"></select></label></div></div>
+</section>
+<section id="steps" hidden>
+<h2>How routes are found</h2>
+<div class="glass"><div class="row" id="jump"></div><div class="row" style="margin-top:8px"><button onclick="show(i-1)">Previous</button><button onclick="show(i+1)">Next</button><button onclick="play()">Play</button></div></div>
+<div class="glass scroll"><svg id="map" viewBox="0 0 900 460" role="img" aria-label="Airport graph"></svg></div>
+<div class="glass scroll" id="out" aria-live="polite"></div>
+<div class="glass"><button onclick="longest()">Longest route</button> <span id="long"></span></div>
+</section>
+<section id="info" hidden>
+<h2>About this network</h2>
+<div class="glass">Vertices are airports. Edges are direct routes, undirected and weighted by great-circle distance in km. Sample from <a style="color:var(--gold)" href="https://openflights.org/data.php">OpenFlights</a> (Open Database License), routes as of June 2014.</div>
+<div class="glass"><table><tr><th>Algorithm</th><th>Method</th><th>Time</th></tr><tr><td>BFS</td><td>Queue; fewest flights</td><td>O(V+E)</td></tr><tr><td>DFS</td><td>Stack; explores deep first</td><td>O(V+E)</td></tr><tr><td>Dijkstra</td><td>Closest airport first; shortest km</td><td>O(V²+E)</td></tr><tr><td>Longest</td><td>Backtracking</td><td>Exponential</td></tr></table></div>
+<div class="glass scroll" id="all"></div>
+<div class="glass">Airport line: code latitude longitude. Route line: code code.<textarea id="data" rows="8"></textarea><button onclick="load()">Load data</button> <span id="msg" role="status"></span></div>
+</section>
+</main>
+<nav><button onclick="tab('flight')" id="t-flight" aria-current="page">Flight</button><button onclick="tab('steps')" id="t-steps">Steps</button><button onclick="tab('info')" id="t-info">Info</button></nav>
+<script>
+const $=id=>document.getElementById(id);
+let A={},G={},steps=[],i=0,timer,opts=[],mode=0;
+const AIR="KHI 24.91 67.16,LHE 31.52 74.4,ISB 33.56 72.85,DXB 25.25 55.36,AUH 24.43 54.65,DOH 25.27 51.61,IST 41.28 28.75,LHR 51.47 -0.46,FRA 50.03 8.57,JFK 40.64 -73.78,BKK 13.68 100.75,KUL 2.75 101.71,SIN 1.35 103.99,PEK 40.08 116.58".split(",");
+const RT="AUH-BKK AUH-DOH AUH-FRA AUH-ISB AUH-IST AUH-JFK AUH-KHI AUH-KUL AUH-LHE AUH-LHR AUH-PEK AUH-SIN BKK-DOH BKK-DXB BKK-FRA BKK-ISB BKK-IST BKK-KHI BKK-KUL BKK-LHE BKK-LHR BKK-PEK BKK-SIN DOH-DXB DOH-FRA DOH-ISB DOH-IST DOH-JFK DOH-KHI DOH-KUL DOH-LHE DOH-LHR DOH-PEK DOH-SIN DXB-FRA DXB-ISB DXB-IST DXB-JFK DXB-KHI DXB-KUL DXB-LHE DXB-LHR DXB-PEK DXB-SIN FRA-IST FRA-JFK FRA-KUL FRA-LHR FRA-PEK FRA-SIN ISB-IST ISB-KHI ISB-LHE ISB-LHR ISB-PEK IST-JFK IST-KHI IST-KUL IST-LHE IST-LHR IST-PEK IST-SIN JFK-LHE JFK-LHR JFK-PEK KHI-KUL KHI-LHE KHI-LHR KUL-LHE KUL-LHR KUL-PEK KUL-SIN LHE-LHR LHR-PEK LHR-SIN PEK-SIN".split(" ");
+function km(a,b){const r=Math.PI/180,[p,q]=A[a],[s,t]=A[b];
+return Math.round(12742*Math.asin(Math.sqrt(Math.sin((s-p)*r/2)**2+Math.cos(p*r)*Math.cos(s*r)*Math.sin((t-q)*r/2)**2)))}
+const route=(par,s,t)=>{const p=[t];while(p[0]!==s){if(!(p[0] in par))return null;p.unshift(par[p[0]])}return p};
+const length=p=>p.slice(1).reduce((s,n,k)=>s+G[p[k]][n],0);
+const fmt=(p)=>`${p.join(" → ")} (${length(p).toLocaleString()} km, ${p.length-1} flight(s))`;
+
+// Each algorithm records a snapshot after every step.
+function bfs(s,snap){
+  const par={},seen=new Set([s]),q=[s],done=[];
+  while(q.length){
+    const u=q.shift();done.push(u);const added=[];
+    for(const v in G[u])if(!seen.has(v)){seen.add(v);par[v]=u;q.push(v);added.push(v)}
+    snap(u,seen,par,`Dequeue ${u}. Enqueue: ${added.join(", ")||"nothing new"}.<br>Queue: [${q.join(", ")}]<br>Order: ${done.join(", ")}`);
+  }
+  return par;
+}
+function dfs(s,snap){
+  const par={},seen=new Set(),stack=[[s,null]],order=[];
+  while(stack.length){
+    const[u,p]=stack.pop();
+    if(seen.has(u))continue;
+    seen.add(u);order.push(u);if(p)par[u]=p;
+    for(const v of Object.keys(G[u]).reverse())if(!seen.has(v))stack.push([v,u]);
+    snap(u,seen,par,`Pop and visit ${u}. Push its unvisited neighbours.<br>Stack (top at right): [${stack.filter(x=>!seen.has(x[0])).map(x=>x[0]).join(", ")}]<br>Order: ${order.join(", ")}`);
+  }
+  return par;
+}
+function dijkstra(s,snap){
+  const dist={[s]:0},par={},seen=new Set();
+  while(true){
+    let u=null;
+    for(const n in dist)if(!seen.has(n)&&(u===null||dist[n]<dist[u]))u=n;
+    if(u===null)break;
+    seen.add(u);const changed=[];
+    for(const v in G[u]){const d=dist[u]+G[u][v];if(!seen.has(v)&&(!(v in dist)||d<dist[v])){dist[v]=d;par[v]=u;changed.push(v)}}
+    snap(u,seen,par,`Settle ${u} at ${dist[u]} km. Updated: ${changed.join(", ")||"none"}.<table><tr><th>Airport</th><th>Distance</th><th>Previous</th></tr>${Object.keys(G).map(k=>`<tr><td>${k}${seen.has(k)?" ✓":""}</td><td>${k in dist?dist[k]:"∞"}</td><td>${par[k]||""}</td></tr>`).join("")}</table>`);
+  }
+  return{par,dist};
+}
+const CITY={KHI:"Karachi",LHE:"Lahore",ISB:"Islamabad",DXB:"Dubai",AUH:"Abu Dhabi",DOH:"Doha",IST:"Istanbul",LHR:"London",FRA:"Frankfurt",JFK:"New York",BKK:"Bangkok",KUL:"Kuala Lumpur",SIN:"Singapore",PEK:"Beijing"};
+const city=k=>CITY[k]||k;
+
+const NAMES=["Shortest","Fewest stops","Explorer"],ALG=["Dijkstra","BFS","DFS"],RUN=[dijkstra,bfs,dfs];
+function find(){
+  clearInterval(timer);steps=[];$("long").textContent="";
+  const s=$("from").value,t=$("to").value;
+  opts=RUN.map((run,k)=>{
+    const first=steps.length,snap=(cur,seen,par,text)=>steps.push({name:ALG[k],cur,seen:new Set(seen),par:{...par},text});
+    const r=run(s,snap),p=s===t?null:route(k===0?r.par:r,s,t),last=steps.at(-1);
+    steps.push({...last,cur:null,path:p||[],text:`Result: ${p?fmt(p):"no route"}.<br>${last.text}`});
+    return{p,first};
+  });
+  $("jump").innerHTML=opts.map((o,k)=>`<button onclick="clearInterval(timer);show(${o.first})">${ALG[k]}</button>`).join("");
+  $("modes").innerHTML=NAMES.map((n,k)=>`<button onclick="pick(${k})">${n}</button>`).join("");
+  pick(mode);show(0);
+}
+function pick(k){
+  mode=k;const p=opts[k].p,s=$("from").value,t=$("to").value;
+  [...$("modes").children].forEach((b,n)=>b.setAttribute("aria-pressed",n===k));
+  $("pill").textContent="● "+NAMES[k];$("dest").textContent=city(t)+" in";
+  if(!p){$("time").textContent="—";$("card").textContent=s===t?"Choose two different airports.":"No route found.";return}
+  const d=length(p),m=Math.round((d/850+(p.length-2))*60);
+  $("time").textContent=`${Math.floor(m/60)}h ${m%60}m`;
+  $("card").innerHTML=`<div class="codes"><span>${s}</span><span>${t}</span></div><div class="bar"><i></i></div><div class="row"><small>${city(s)}</small><small style="text-align:right">${city(t)}</small></div><div class="row" style="margin-top:16px"><div><small>Distance</small>${d.toLocaleString()} km</div><div><small>Flights</small>${p.length-1}</div><div><small>Stops</small>${p.length-2}</div></div><small style="margin-top:8px">${p.map(city).join(" → ")}</small>`;
+}
+function show(n){
+  i=Math.max(0,Math.min(n,steps.length-1));const x=steps[i];
+  draw(x.cur,x.seen,x.par,x.path);
+  $("out").innerHTML=`<b>${x.name}: step ${i+1} of ${steps.length}</b><br>${x.text}`;
+}
+function play(){clearInterval(timer);if(i===steps.length-1)show(0);timer=setInterval(()=>{show(i+1);if(i===steps.length-1)clearInterval(timer)},1000)}
+function longest(){
+  clearInterval(timer);const t=$("to").value,path=[$("from").value];let best,far=0,n=0;
+  (function go(u,d){
+    if(++n>1e6)return;
+    if(u===t){if(d>far){far=d;best=[...path]}return}
+    for(const v in G[u])if(!path.includes(v)){path.push(v);go(v,d+G[u][v]);path.pop()}
+  })(path[0],0);
+  draw(null,new Set(),{},best||[]);
+  $("long").textContent=best?(n>1e6?"Longest found within limit: ":"")+fmt(best):"No route.";
+}
+function swap(){const a=$("from").value;$("from").value=$("to").value;$("to").value=a;find()}
+function tab(t){
+  clearInterval(timer);
+  for(const n of ["flight","steps","info"]){$(n).hidden=n!==t;$("t-"+n).toggleAttribute("aria-current",n===t)}
+  scrollTo(0,0);
+}
+function load(){
+  const na={},edges=[],bad=[];
+  for(const l of $("data").value.trim().split("\n")){
+    const x=l.trim().toUpperCase().split(/\s+/);
+    if(x.length===3&&/^[A-Z]{3,4}$/.test(x[0])&&Math.abs(x[1])<=90&&Math.abs(x[2])<=180)na[x[0]]=[+x[1],+x[2]];
+    else if(x.length===2)edges.push(x);else if(x[0])bad.push(l);
+  }
+  for(const e of edges)if(!(e[0] in na&&e[1] in na)||e[0]===e[1])bad.push(e.join(" "));
+  if(bad.length||Object.keys(na).length<2){$("msg").textContent="Fix: "+(bad.join("; ")||"add two airports.");return}
+  A=na;G={};for(const a in A)G[a]={};
+  for(const[a,b]of edges)G[a][b]=G[b][a]=km(a,b);
+  const K=Object.keys(A);
+  $("from").innerHTML=$("to").innerHTML=K.map(k=>`<option value="${k}">${city(k)} (${k})</option>`).join("");
+  $("from").value=K.includes("KHI")?"KHI":K[0];$("to").value=K.includes("LHR")?"LHR":K[1];
+  $("all").innerHTML=`<table><tr><th>Airport</th><th>Nearest</th><th>Farthest (shortest route)</th></tr>${K.map(s=>{const d=dijkstra(s,()=>{}).dist,o=Object.keys(d).filter(k=>k!==s).sort((a,b)=>d[a]-d[b]),f=k=>k?`${k} ${d[k]} km`:"none";return`<tr><td>${s}</td><td>${f(o[0])}</td><td>${f(o.at(-1))}</td></tr>`}).join("")}</table>`;
+  $("msg").textContent=`Loaded ${K.length} airports.`;find();
+}
+function draw(cur,seen=new Set(),par={},path=[]){
+  const K=Object.keys(A),lo=K.map(k=>A[k][1]),la=K.map(k=>A[k][0]);
+  const x0=Math.min(...lo),x1=Math.max(...lo),y0=Math.min(...la),y1=Math.max(...la);
+  const X=k=>30+(A[k][1]-x0)/(x1-x0||1)*820,Y=k=>430-(A[k][0]-y0)/(y1-y0||1)*400;
+  const near={ISB:[-10,-12],LHE:[10,14],DXB:[8,-8],AUH:[-12,22],DOH:[-38,-6]};
+  let h="",top="";
+  for(const a of K)for(const b in G[a])if(a<b){
+    const c=path.some((n,k)=>(n===a&&path[k+1]===b)||(n===b&&path[k+1]===a))?"path":par[a]===b||par[b]===a?"tree":"";
+    const l=`<line class="${c}" x1="${X(a)}" y1="${Y(a)}" x2="${X(b)}" y2="${Y(b)}"/>`;c?top+=l:h+=l;
+  }
+  h+=top;
+  for(const a of K){const[dx,dy]=near[a]||[8,-8];h+=`<circle cx="${X(a)}" cy="${Y(a)}" r="7" class="${path.includes(a)?"path":a===cur?"cur":seen.has(a)?"seen":""}"/><text x="${X(a)+dx}" y="${Y(a)+dy}">${a}</text>`}
+  $("map").innerHTML=h;
+}
+// Night-sky scene
+const cv=$("sky"),c=cv.getContext("2d"),still=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const rnd=n=>{const x=Math.sin(n*91.7)*43758.5;return x-Math.floor(x)};
+const poly=(pts,fill)=>{c.beginPath();pts.forEach((p,k)=>k?c.lineTo(...p):c.moveTo(...p));c.fillStyle=fill;c.fill()};
+const dot=(x,y,r,f)=>{c.beginPath();c.arc(x,y,r,0,7);c.fillStyle=f;c.fill()};
+function scene(ms){
+  const w=cv.clientWidth,h=480,r=devicePixelRatio||1,t=still?0:ms/1000;
+  if(w){
+    if(cv.width!==Math.round(w*r)){cv.width=Math.round(w*r);cv.height=h*r}
+    c.setTransform(r,0,0,r,0,0);
+    let g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,"#070b1c");g.addColorStop(.48,"#2a2d68");g.addColorStop(1,"#070b1c");
+    c.fillStyle=g;c.fillRect(0,0,w,h);
+    for(let n=0;n<80;n++)dot(rnd(n)*w,rnd(n+99)*190,rnd(n+7),"#fff9");
+    const R=w*1.6,top=216;
+    c.save();c.shadowColor="#ff9d9d";c.shadowBlur=40;dot(w/2,top+R,R,"#ffc9b0");c.restore();
+    g=c.createLinearGradient(0,top,0,h);g.addColorStop(0,"#5a4a78");g.addColorStop(.16,"#171b3c");g.addColorStop(1,"#070b1c");
+    dot(w/2,top+R+3,R,g);
+    for(let n=0;n<420;n++){
+      const z=(rnd(n%28+500)+t*.015)%1,y=top+24+z*z*(h-top),x=w/2+(rnd(n%28+300)-.5)*w*(.6+z*1.6)+(rnd(n)-.5)*80*z;
+      dot(x,y+(rnd(n+40)-.5)*32*z,.4+z*1.4,"#ffc06bcc");
+    }
+    const bob=Math.sin(t*1.5)*4,px=w*.42,py=344+bob,ex=w*.8,ey=240;
+    c.setLineDash([4,8]);c.lineDashOffset=-t*16;c.strokeStyle="#ffe2b0";c.lineWidth=2;
+    c.beginPath();c.moveTo(px,py);c.quadraticCurveTo(w*.56,248,ex,ey);c.stroke();c.setLineDash([]);
+    dot(ex,ey,6,"#ffb45c");c.fillStyle="#fff";c.font="700 14px system-ui";c.fillText($("to").value,ex+12,ey+4);
+    c.save();c.translate(px,py);c.rotate(.72);
+    c.strokeStyle="#ffffff30";c.lineWidth=4;for(const x of[-20,20]){c.beginPath();c.moveTo(x,16);c.lineTo(x,120);c.stroke()}
+    c.shadowColor="#000a";c.shadowBlur=16;c.shadowOffsetY=16;
+    poly([[-8,-8],[-80,24],[-80,32],[-8,16]],"#b9bfd8");poly([[8,-8],[80,24],[80,32],[8,16]],"#e3e6f4");
+    poly([[-6,40],[-32,56],[-32,62],[0,54],[32,62],[32,56],[6,40]],"#c9cde2");
+    c.beginPath();c.ellipse(0,4,10,64,0,0,7);c.fillStyle="#f5f6ff";c.fill();
+    c.shadowColor="transparent";dot(-80,28,3,"#ff4d5e");dot(80,28,3,"#4dffa0");
+    c.restore();
+  }
+  if(!still)requestAnimationFrame(scene);
+}
+$("data").value=AIR.join("\n")+"\n"+RT.map(x=>x.replace("-"," ")).join("\n");
+load();requestAnimationFrame(scene);
+if(still)$("to").addEventListener("change",()=>requestAnimationFrame(scene));
+</script></body></html>
